@@ -1,4 +1,4 @@
-﻿using MonoMod.Utils;
+using MonoMod.Utils;
 using System;
 using System.Buffers;
 using System.IO;
@@ -24,6 +24,20 @@ internal abstract class PosixNativeLibraryDrop
     // note: returns path always suffixed with /.
     private static string GetDropDirRoot()
     {
+        if (PlatformDetection.OS.Is(OSKind.Android))
+        {
+            // Android has no writable /tmp. Use the app's private data directory, which is
+            // inside the app's linker namespace and can be dlopen'd after dropping a helper.
+            var baseDir = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            if (string.IsNullOrEmpty(baseDir))
+            {
+                baseDir = Path.GetTempPath();
+            }
+            var androidDir = Path.Combine(baseDir, "MonoMod-Temp");
+            Directory.CreateDirectory(androidDir);
+            return androidDir.TrimEnd('/', '\\') + "/";
+        }
+
         // first check the user-configured drop path
         if (Switches.TryGetSwitchValue(Switches.HelperDropPath, out var value) && value is string dropPath)
         {

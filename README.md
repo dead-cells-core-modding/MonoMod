@@ -18,6 +18,18 @@ General purpose .NET assembly modding "basework", powered by [cecil](https://git
 - [Introduction](#introduction)
 - [Using RuntimeDetour](docs/RuntimeDetour/Usage.md)
 
+## Android support (arm64, .NET 11)
+
+This fork adds an Android arm64 platform layer to `MonoMod.Core` so `PlatformTriple.Current` can initialize under CoreCLR on Android:
+
+- `OSKind.Android` maps to the Linux implementation with an Android target.
+- `errno` uses Bionic's `__errno()` instead of glibc's `__errno_location()`.
+- the page size uses `Environment.SystemPageSize` because Bionic's `_SC_*` constants differ from glibc's.
+- a small Android ARM64 instruction-cache helper (`mmh_clear_cache`) is embedded in `MonoMod.Core` and dropped into the app's private data directory for `dlopen`; the glibc/libgcc exception helper is not loaded on Android (`NativeExceptionHelper` is `null`).
+- ARM64 helper libraries are built by Zig with the `aarch64-linux-android` target.
+
+Tested on .NET 11.0.1 / Android 12 / arm64 with MonoMod 25.4.1: managed `MonoMod.RuntimeDetour.Hook` and `PlatformTriple.Current.CreateNativeDetour` both work (3 → 20, original/alternate entry 3, restored 3). Native-to-managed exception helpers, other Android architectures, and other Android versions are not validated.
+
 ----
 
 ## Introduction

@@ -1,4 +1,4 @@
-﻿using MonoMod.Core.Interop;
+using MonoMod.Core.Interop;
 using MonoMod.Core.Platforms.Memory;
 using MonoMod.Core.Utils;
 using MonoMod.Interop;
@@ -9,12 +9,13 @@ using System.ComponentModel;
 using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 
 namespace MonoMod.Core.Platforms.Systems
 {
     internal sealed class LinuxSystem : ISystem, IInitialize<IArchitecture>
     {
-        public OSKind Target => OSKind.Linux;
+        public OSKind Target { get; }
 
         public SystemFeature Features => SystemFeature.RWXPages | SystemFeature.RXPages;
 
@@ -42,9 +43,18 @@ namespace MonoMod.Core.Platforms.Systems
         private readonly MmapPagedMemoryAllocator allocator;
         public IMemoryAllocator MemoryAllocator => allocator;
 
-        public LinuxSystem()
+        public LinuxSystem() : this(OSKind.Linux)
         {
-            PageSize = (nint)Unix.Sysconf(Unix.SysconfName.PageSize);
+        }
+
+        internal LinuxSystem(OSKind target)
+        {
+            Target = target;
+            // glibc and bionic use different numeric values for _SC_PAGESIZE; .NET's
+            // Environment.SystemPageSize is the portable source of truth on Android.
+            PageSize = Target.Is(OSKind.Android)
+                ? (nint)Environment.SystemPageSize
+                : (nint)Unix.Sysconf(Unix.SysconfName.PageSize);
             allocator = new MmapPagedMemoryAllocator(PageSize);
 
             switch (PlatformDetection.Architecture)
@@ -125,6 +135,12 @@ namespace MonoMod.Core.Platforms.Systems
         [MethodImpl(MethodImplOptions.NoInlining)]
         public unsafe void FlushInstructionCache(IntPtr address, nuint size)
         {
+            if (Target.Is(OSKind.Android))
+            {
+                GetAndroidClearCache()((void*)address, size);
+                return;
+            }
+
             if (NativeExceptionHelper is ClearCacheExHelper cch)
             {
                 cch.ClearCache((void*)address, size);
@@ -411,7 +427,39 @@ namespace MonoMod.Core.Platforms.Systems
         private readonly object nehInitLock = new();
         private PosixExceptionHelper? lazyNativeExceptionHelper;
         public INativeExceptionHelper? NativeExceptionHelper
-            => Helpers.GetOrInitWithLock(ref lazyNativeExceptionHelper, nehInitLock, static self => self.CreateNativeExceptionHelper(), this);
+            => Target.Is(OSKind.Android)
+                ? null
+                : Helpers.GetOrInitWithLock(ref lazyNativeExceptionHelper, nehInitLock, static self => self.CreateNativeExceptionHelper(), this);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private unsafe delegate void AndroidClearCacheDelegate(void* begin, nuint size);
+
+        private readonly object androidClearCacheLock = new();
+        private IntPtr androidClearCacheLibrary;
+        private AndroidClearCacheDelegate? lazyAndroidClearCache;
+
+        private unsafe AndroidClearCacheDelegate GetAndroidClearCache()
+        {
+            if (lazyAndroidClearCache is not null)
+            {
+                return lazyAndroidClearCache;
+            }
+
+            lock (androidClearCacheLock)
+            {
+                if (lazyAndroidClearCache is not null)
+                {
+                    return lazyAndroidClearCache;
+                }
+
+                using var embedded = Assembly.GetExecutingAssembly().GetManifestResourceStream("exhelper_android_arm64.so")
+                    ?? throw new InvalidOperationException("Embedded Android ARM64 helper exhelper_android_arm64.so was not found");
+                androidClearCacheLibrary = LinuxNativeLibraryDrop.Instance.DropLibrary(embedded, "exhelper_android_arm64.so");
+                var clearCache = DynDll.GetExport(androidClearCacheLibrary, "mmh_clear_cache");
+                lazyAndroidClearCache = (AndroidClearCacheDelegate)Marshal.GetDelegateForFunctionPointer(clearCache, typeof(AndroidClearCacheDelegate));
+                return lazyAndroidClearCache;
+            }
+        }
 
         private PosixExceptionHelper CreateNativeExceptionHelper()
         {

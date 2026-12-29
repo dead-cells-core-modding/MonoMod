@@ -1,4 +1,4 @@
-﻿using MonoMod.Utils;
+using MonoMod.Utils;
 using System;
 using System.Runtime.InteropServices;
 
@@ -59,9 +59,14 @@ namespace MonoMod.Core.Interop
         [DllImport(LibC, CallingConvention = CallingConvention.Cdecl, EntryPoint = "__error")]
         public static extern unsafe int* __error();
 
-        private static readonly bool IsFreeBSD = PlatformDetection.OS.Is(OSKind.FreeBSD);
+        // Bionic (Android) exposes errno through __errno(), not glibc's __errno_location().
+        [DllImport(LibC, CallingConvention = CallingConvention.Cdecl, EntryPoint = "__errno")]
+        public static extern unsafe int* __errno();
 
-        public static unsafe int Errno => IsFreeBSD ? *__error() : *__errno_location();
+        private static readonly bool IsFreeBSD = PlatformDetection.OS.Is(OSKind.FreeBSD);
+        private static readonly bool IsAndroid = PlatformDetection.OS.Is(OSKind.Android);
+
+        public static unsafe int Errno => IsFreeBSD ? *__error() : IsAndroid ? *__errno() : *__errno_location();
 
         static Unix()
         {
